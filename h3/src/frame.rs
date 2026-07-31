@@ -345,8 +345,12 @@ impl FrameDecoder {
                     self.expected = None;
                     self.skip_remaining = len;
                 }
-                Err(frame::FrameError::ExcessiveLoad) => {
-                    return Err(FrameStreamError::Proto(FrameProtocolError::ExcessiveLoad));
+                Err(frame::FrameError::TooLarge { ty, len, limit }) => {
+                    return Err(FrameStreamError::PayloadTooLarge {
+                        frame_type: ty,
+                        actual_size: len,
+                        max_size: limit,
+                    });
                 }
                 Err(frame::FrameError::Incomplete(min)) => {
                     self.expected = Some(min);
@@ -396,6 +400,14 @@ pub enum FrameStreamError {
     Proto(FrameProtocolError),
     Quic(StreamErrorIncoming),
     UnexpectedEnd,
+    /// A frame that must be buffered to be parsed declared a payload past the
+    /// decoder's ceiling. The owner decides from the frame context whether
+    /// this is a message-level rejection or a connection error.
+    PayloadTooLarge {
+        frame_type: u64,
+        actual_size: u64,
+        max_size: u64,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -435,6 +447,34 @@ mod tests {
             &mut 64,
             &mut (256 * 1024),
         )
+    }
+
+    #[test]
+    fn skips_unknown_payload_incrementally_then_decodes_next_frame() {
+        // Unknown type 22, declared payload length 63. Only ten payload bytes
+        // arrive with the header; they must be discarded, not retained.
+        let mut first = vec![22, 63];
+        first.extend([0_u8; 10]);
+        let mut buf = BufList::from(Bytes::from(first));
+        let mut decoder = FrameDecoder::default();
+
+        assert_matches!(decode(&mut decoder, &mut buf), Ok(None));
+        assert_eq!(buf.remaining(), 0);
+        assert_eq!(decoder.skip_remaining, 53);
+
+        // The rest of the unknown payload and a valid DATA header arrive
+        // together. The decoder must discard exactly the former and preserve
+        // framing for the latter.
+        let mut rest = vec![0_u8; 53];
+        rest.extend([0, 4]);
+        buf.push(Bytes::from(rest));
+
+        assert_matches!(
+            decode(&mut decoder, &mut buf),
+            Ok(Some(Frame::Data(PayloadLen(4))))
+        );
+        assert_eq!(decoder.skip_remaining, 0);
+        assert_eq!(buf.remaining(), 0);
     }
 
     #[test]
@@ -765,12 +805,20 @@ mod tests {
             let mut stream: FrameStream<_, ()> = FrameStream::new(BufRecvStream::new(recv));
             let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
 
-            assert_matches!(
-                stream.poll_next(&mut cx),
-                Poll::Ready(Err(FrameStreamError::Proto(
-                    FrameProtocolError::ExcessiveLoad
-                )))
-            );
+            if ty == FrameType::RESERVED {
+                assert_matches!(
+                    stream.poll_next(&mut cx),
+                    Poll::Ready(Err(FrameStreamError::Proto(
+                        FrameProtocolError::ExcessiveLoad
+                    )))
+                );
+            } else {
+                assert_matches!(
+                    stream.poll_next(&mut cx),
+                    Poll::Ready(Err(FrameStreamError::PayloadTooLarge { actual_size, .. }))
+                        if actual_size == (1 << 62) - 1
+                );
+            }
             assert_eq!(reads.get(), 1);
         }
     }

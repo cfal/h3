@@ -20,7 +20,7 @@ pub enum FrameError {
     Malformed,
     UnsupportedFrame(u64), // Known frames that should generate an error
     UnknownFrame { ty: u64, len: u64 },
-    ExcessiveLoad,
+    TooLarge { ty: u64, len: u64, limit: u64 },
     InvalidFrameValue,
     Incomplete(usize),
     Settings(SettingsError),
@@ -36,7 +36,7 @@ impl fmt::Display for FrameError {
             FrameError::Malformed => write!(f, "frame is malformed"),
             FrameError::UnsupportedFrame(c) => write!(f, "frame 0x{:x} is not allowed h3", c),
             FrameError::UnknownFrame { ty, .. } => write!(f, "unknown frame type {ty:#x}"),
-            FrameError::ExcessiveLoad => write!(f, "frame exceeds the encoded payload limit"),
+            FrameError::TooLarge { .. } => write!(f, "frame exceeds the encoded payload limit"),
             FrameError::InvalidFrameValue => write!(f, "frame value is invalid"),
             FrameError::Incomplete(x) => write!(f, "internal error: frame incomplete {}", x),
             FrameError::Settings(x) => write!(f, "invalid settings: {}", x),
@@ -120,12 +120,20 @@ impl Frame<PayloadLen> {
             FrameType::DATA => return Ok(Frame::Data(PayloadLen(len))),
             FrameType::HEADERS | FrameType::PUSH_PROMISE => {
                 if len > MAX_ENCODED_FIELD_FRAME {
-                    return Err(FrameError::ExcessiveLoad);
+                    return Err(FrameError::TooLarge {
+                        ty: ty.0,
+                        len,
+                        limit: MAX_ENCODED_FIELD_FRAME,
+                    });
                 }
             }
             FrameType::SETTINGS => {
                 if len > MAX_RECEIVED_SETTINGS {
-                    return Err(FrameError::ExcessiveLoad);
+                    return Err(FrameError::TooLarge {
+                        ty: ty.0,
+                        len,
+                        limit: MAX_RECEIVED_SETTINGS,
+                    });
                 }
             }
             FrameType::CANCEL_PUSH | FrameType::GOAWAY | FrameType::MAX_PUSH_ID => {
