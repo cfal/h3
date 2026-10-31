@@ -95,6 +95,8 @@ impl Builder {
 
     /// Set the maximum header size this client is willing to accept
     ///
+    /// Defaults to 64 KiB of decoded fields, including overhead.
+    ///
     /// See [header size constraints] section of the specification for details.
     ///
     /// [header size constraints]: https://www.rfc-editor.org/rfc/rfc9114.html#name-header-size-constraints

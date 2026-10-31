@@ -1,3 +1,8 @@
+### Unreleased
+
+* Skip empty DATA while reading bodies and before trailers.
+* Default local decoded field sections to 64 KiB while keeping omitted peer limits unlimited. Reject oversized HEADERS on the affected request stream.
+
 ### v0.0.9 (2026-12-10)
 * Add WebSocket and CONNECT-IP support for extended CONNECT
 * Expose stream-level 0-RTT detection with `RequestStream::is_0rtt()`
