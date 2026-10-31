@@ -214,9 +214,12 @@ where
             .await
             .map_err(|e| self.handle_quic_stream_error(e))?;
 
+        let mut stream =
+            FrameStream::with_shared(BufRecvStream::new(stream), self.conn_state.clone());
+        stream.set_header_limit(self.max_field_section_size);
         let request_stream = RequestStream {
             inner: connection::RequestStream::new(
-                FrameStream::with_shared(BufRecvStream::new(stream), self.conn_state.clone()),
+                stream,
                 self.max_field_section_size,
                 self.conn_state.clone(),
                 self.send_grease_frame,

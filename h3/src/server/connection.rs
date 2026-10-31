@@ -146,6 +146,7 @@ where
         mut stream: FrameStream<C::BidiStream, B>,
     ) -> RequestResolver<C, B> {
         stream.set_shared(self.inner.shared.clone());
+        stream.set_header_limit(self.max_field_section_size);
         let send_grease_frame = self.inner.send_grease_frame;
         // send the grease frame only once per connection
         self.inner.send_grease_frame = false;

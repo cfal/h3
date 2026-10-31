@@ -83,6 +83,13 @@ impl Frame<PayloadLen> {
     /// Decodes a Frame from the stream according to <https://www.rfc-editor.org/rfc/rfc9114#section-7.1>.
     /// For unknown frames, consumes only the header and returns the length to skip.
     pub fn decode<T: Buf>(buf: &mut T) -> Result<Self, FrameError> {
+        Self::decode_with_header_limit(buf, 0)
+    }
+
+    pub(crate) fn decode_with_header_limit<T: Buf>(
+        buf: &mut T,
+        header_limit: u64,
+    ) -> Result<Self, FrameError> {
         let remaining = buf.remaining();
         let ty = FrameType::decode(buf).map_err(|_| FrameError::Incomplete(remaining + 1))?;
 
@@ -119,11 +126,19 @@ impl Frame<PayloadLen> {
         match ty {
             FrameType::DATA => return Ok(Frame::Data(PayloadLen(len))),
             FrameType::HEADERS | FrameType::PUSH_PROMISE => {
-                if len > MAX_ENCODED_FIELD_FRAME {
+                let limit = if ty == FrameType::HEADERS {
+                    // Leave room for the frame prefix when reporting the required buffer size.
+                    header_limit
+                        .max(MAX_ENCODED_FIELD_FRAME)
+                        .min((usize::MAX - 2 * VarInt::MAX_SIZE) as u64)
+                } else {
+                    MAX_ENCODED_FIELD_FRAME
+                };
+                if len > limit {
                     return Err(FrameError::TooLarge {
                         ty: ty.0,
                         len,
-                        limit: MAX_ENCODED_FIELD_FRAME,
+                        limit,
                     });
                 }
             }

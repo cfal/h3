@@ -84,6 +84,7 @@ impl Builder {
     /// Set the maximum header size this server is willing to accept
     ///
     /// Defaults to 64 KiB of decoded fields, including overhead.
+    /// Encoded HEADERS are limited to the larger of this value and 1 MiB.
     ///
     /// See [header size constraints] section of the specification for details.
     ///

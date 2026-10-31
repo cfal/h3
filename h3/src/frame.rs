@@ -47,6 +47,10 @@ impl<S, B> FrameStream<S, B> {
         }
     }
 
+    pub(crate) fn set_header_limit(&mut self, limit: u64) {
+        self.decoder.header_limit = limit;
+    }
+
     pub(crate) fn set_shared(&mut self, shared: Arc<SharedState>) {
         self.shared = shared;
     }
@@ -269,6 +273,7 @@ where
 pub struct FrameDecoder {
     expected: Option<usize>,
     skip_remaining: u64,
+    header_limit: u64,
 }
 
 impl FrameDecoder {
@@ -317,7 +322,7 @@ impl FrameDecoder {
                     }
                 }
                 let mut cur = src.cursor();
-                let decoded = Frame::decode(&mut cur);
+                let decoded = Frame::decode_with_header_limit(&mut cur, self.header_limit);
                 (cur.position(), decoded)
             };
 
