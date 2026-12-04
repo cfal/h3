@@ -96,11 +96,11 @@ pub enum Frame<B> {
 ///
 /// Decoding received frames does not handle `Data` frames payload. Instead, receiving it
 /// and passing it to the user is left under the responsibility of `RequestStream`s.
-pub struct PayloadLen(pub usize);
+pub struct PayloadLen(pub u64);
 
 impl From<usize> for PayloadLen {
     fn from(len: usize) -> Self {
-        PayloadLen(len)
+        PayloadLen(len as u64)
     }
 }
 
@@ -142,7 +142,7 @@ impl Frame<PayloadLen> {
             .map_err(|_| FrameError::Incomplete(remaining + 1))?;
 
         if ty == FrameType::DATA {
-            return Ok(Frame::Data((len as usize).into()));
+            return Ok(Frame::Data(PayloadLen(len)));
         }
 
         // Everything below is decided from the type and the declared length

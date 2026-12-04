@@ -24,7 +24,7 @@ pub struct FrameStream<S, B> {
     pub stream: BufRecvStream<S, B>,
     // Already read data from the stream
     decoder: FrameDecoder,
-    remaining_data: usize,
+    remaining_data: u64,
 }
 
 impl<S, B> FrameStream<S, B> {
@@ -94,7 +94,7 @@ where
                     return Poll::Ready(Ok(Some(Frame::Data(PayloadLen(len)))));
                 }
                 frame @ Some(Frame::WebTransportStream(_)) => {
-                    self.remaining_data = usize::MAX;
+                    self.remaining_data = u64::MAX;
                     return Poll::Ready(Ok(frame));
                 }
                 Some(frame) => return Poll::Ready(Ok(Some(frame))),
@@ -135,19 +135,20 @@ where
             Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
             Poll::Pending => false,
         };
-        let data = self.stream.buf_mut().take_chunk(self.remaining_data);
+        let chunk_limit = usize::try_from(self.remaining_data).unwrap_or(usize::MAX);
+        let data = self.stream.buf_mut().take_chunk(chunk_limit);
 
         match (data, end) {
             (None, true) => Poll::Ready(Ok(None)),
             (None, false) => Poll::Pending,
             (Some(d), true)
-                if d.remaining() < self.remaining_data
+                if (d.remaining() as u64) < self.remaining_data
                     && !self.stream.buf_mut().has_remaining() =>
             {
                 Poll::Ready(Err(FrameStreamError::UnexpectedEnd))
             }
             (Some(d), _) => {
-                self.remaining_data -= d.remaining();
+                self.remaining_data -= d.remaining() as u64;
                 Poll::Ready(Ok(Some(d)))
             }
         }
@@ -735,6 +736,28 @@ mod tests {
 
         // There is still data to consume, poll_next should panic
         let _ = poll_fn(|cx| stream.poll_next(cx)).await;
+    }
+
+    #[tokio::test]
+    async fn streamed_data_length_keeps_its_wire_width() {
+        const LENGTH: u64 = 1 << 32;
+        let mut header = BytesMut::new();
+        FrameType::DATA.encode(&mut header);
+        VarInt::from_u64(LENGTH).unwrap().encode(&mut header);
+        let mut recv = FakeRecv::default();
+        recv.chunk(header.freeze())
+            .chunk(Bytes::from_static(b"abc"));
+        let mut stream: FrameStream<_, ()> = FrameStream::new(BufRecvStream::new(recv));
+
+        assert_poll_matches!(
+            |cx| stream.poll_next(cx),
+            Ok(Some(Frame::Data(PayloadLen(LENGTH))))
+        );
+        assert_poll_matches!(
+            |cx| to_bytes(stream.poll_data(cx)),
+            Ok(Some(b)) if b.as_ref() == b"abc"
+        );
+        assert_eq!(stream.remaining_data, LENGTH - 3);
     }
 
     #[tokio::test]
