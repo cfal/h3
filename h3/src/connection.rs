@@ -946,9 +946,10 @@ where
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<HeaderMap>, StreamError>> {
-        let mut trailers = if let Some(encoded) = self.trailers.take() {
-            encoded
-        } else {
+        let mut trailers = loop {
+            if let Some(encoded) = self.trailers.take() {
+                break encoded;
+            }
             match ready!(self.stream.poll_next(cx)) {
                 Err(frame_stream_error) => {
                     if matches!(
@@ -965,7 +966,8 @@ where
                     ));
                 }
                 Ok(None) => return Poll::Ready(Ok(None)),
-                Ok(Some(Frame::Headers(encoded))) => encoded,
+                Ok(Some(Frame::Data(PayloadLen(0)))) => continue,
+                Ok(Some(Frame::Headers(encoded))) => break encoded,
                 Ok(Some(other_frame)) => {
                     //= https://www.rfc-editor.org/rfc/rfc9114#section-4.1
                     //# Receipt of an invalid sequence of frames MUST be treated as a

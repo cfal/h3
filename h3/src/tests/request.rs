@@ -315,6 +315,7 @@ async fn get_with_trailers_unknown_content_type() {
 
 #[tokio::test]
 async fn get_with_trailers_known_content_type() {
+    const BODY: &[u8] = b"wonderful hypertext";
     init_tracing();
     let mut pair = Pair::default();
     let mut server = pair.server();
@@ -327,12 +328,14 @@ async fn get_with_trailers_known_content_type() {
                 .send_request(Request::get("http://localhost/salut").body(()).unwrap())
                 .await
                 .expect("request");
+            request_stream.send_data(Bytes::new()).await.unwrap();
+            request_stream.finish().await.unwrap();
             request_stream.recv_response().await.expect("recv response");
-            request_stream
-                .recv_data()
-                .await
-                .expect("recv data")
-                .expect("body");
+            let mut body = BytesMut::new();
+            while body.len() < BODY.len() {
+                body.put(request_stream.recv_data().await.unwrap().expect("body"));
+            }
+            assert_eq!(&body[..], BODY);
 
             let trailers = request_stream
                 .recv_trailers()
@@ -351,19 +354,22 @@ async fn get_with_trailers_known_content_type() {
         let (_, mut request_stream) = get_stream_blocking(&mut incoming_req)
             .await
             .expect("accept");
+        assert!(request_stream.recv_trailers().await.unwrap().is_none());
         request_stream
             .send_response(
                 Response::builder()
                     .status(200)
+                    .header("content-length", BODY.len())
                     .body(())
                     .expect("build response"),
             )
             .await
             .expect("send_response");
         request_stream
-            .send_data("wonderful hypertext".into())
+            .send_data(Bytes::from_static(BODY))
             .await
             .expect("send_data");
+        request_stream.send_data(Bytes::new()).await.unwrap();
 
         let mut trailers = HeaderMap::new();
         trailers.insert("trailer", "value".parse().unwrap());
