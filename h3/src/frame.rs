@@ -677,6 +677,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn streamed_data_length_keeps_its_wire_width() {
+        const LENGTH: u64 = 1 << 32;
+        let mut header = BytesMut::new();
+        FrameType::DATA.encode(&mut header);
+        VarInt::from_u64(LENGTH).unwrap().encode(&mut header);
+        let mut recv = FakeRecv::default();
+        recv.chunk(header.freeze())
+            .chunk(Bytes::from_static(b"abc"));
+        let mut stream: FrameStream<_, ()> = FrameStream::new(BufRecvStream::new(recv));
+
+        assert_poll_matches!(
+            |cx| stream.poll_next(cx),
+            Ok(Some(Frame::Data(PayloadLen(LENGTH))))
+        );
+        assert_poll_matches!(
+            |cx| to_bytes(stream.poll_data(cx)),
+            Ok(Some(b)) if b.as_ref() == b"abc"
+        );
+        assert_eq!(stream.remaining_data, Some(LENGTH - 3));
+    }
+
+    #[tokio::test]
     async fn poll_data_split() {
         let mut recv = FakeRecv::default();
         let poll_count = recv.poll_count.clone();
