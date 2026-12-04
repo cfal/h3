@@ -724,6 +724,8 @@ mod tests {
             FrameType::MAX_PUSH_ID,
             FrameType::PUSH_PROMISE,
         ] {
+            let mut partial = Cursor::new([ty.0 as u8, 2, 0x40]);
+            assert_matches!(Frame::decode(&mut partial), Err(FrameError::Incomplete(_)));
             let mut buf = Cursor::new([ty.0 as u8, 1, 0xff]);
             assert_matches!(Frame::decode(&mut buf), Err(FrameError::Malformed));
         }
