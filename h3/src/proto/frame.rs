@@ -176,13 +176,23 @@ impl Frame<PayloadLen> {
         #[cfg(feature = "tracing")]
         trace!("frame ty: {:?}", ty);
 
+        // The full declared payload is present. A short field cannot be completed by a later frame.
+        let short_field = |_: UnexpectedEnd| FrameError::Malformed;
         let frame = match ty {
             FrameType::HEADERS => Ok(Frame::Headers(payload.copy_to_bytes(len as usize))),
             FrameType::SETTINGS => Ok(Frame::Settings(Settings::decode(&mut payload)?)),
-            FrameType::CANCEL_PUSH => Ok(Frame::CancelPush(payload.get_var()?.try_into()?)),
-            FrameType::PUSH_PROMISE => Ok(Frame::PushPromise(PushPromise::decode(&mut payload)?)),
-            FrameType::GOAWAY => Ok(Frame::Goaway(VarInt::decode(&mut payload)?)),
-            FrameType::MAX_PUSH_ID => Ok(Frame::MaxPushId(payload.get_var()?.try_into()?)),
+            FrameType::CANCEL_PUSH => Ok(Frame::CancelPush(
+                payload.get_var().map_err(short_field)?.try_into()?,
+            )),
+            FrameType::PUSH_PROMISE => Ok(Frame::PushPromise(
+                PushPromise::decode(&mut payload).map_err(short_field)?,
+            )),
+            FrameType::GOAWAY => Ok(Frame::Goaway(
+                VarInt::decode(&mut payload).map_err(short_field)?,
+            )),
+            FrameType::MAX_PUSH_ID => Ok(Frame::MaxPushId(
+                payload.get_var().map_err(short_field)?.try_into()?,
+            )),
             //= https://www.rfc-editor.org/rfc/rfc9114#section-7.2.8
             //# These frame
             //# types MUST NOT be sent, and their receipt MUST be treated as a
@@ -816,6 +826,24 @@ mod tests {
         assert_matches!(Frame::decode(&mut buf, 2), Ok(Frame::Goaway(VarInt(0))));
         assert_matches!(Frame::decode(&mut buf, 2), Ok(Frame::MaxPushId(PushId(5))));
         assert!(!buf.has_remaining());
+    }
+
+    #[test]
+    fn integer_field_must_fit_declared_payload() {
+        for ty in [
+            FrameType::CANCEL_PUSH,
+            FrameType::PUSH_PROMISE,
+            FrameType::GOAWAY,
+            FrameType::MAX_PUSH_ID,
+        ] {
+            let mut partial = Cursor::new([ty.0 as u8, 2, 0x40]);
+            assert_matches!(
+                Frame::decode(&mut partial, 2),
+                Err(FrameError::Incomplete(_))
+            );
+            let mut complete = Cursor::new([ty.0 as u8, 1, 0x40]);
+            assert_matches!(Frame::decode(&mut complete, 2), Err(FrameError::Malformed));
+        }
     }
 
     #[test]
