@@ -128,9 +128,10 @@ impl Frame<PayloadLen> {
             FrameType::HEADERS | FrameType::PUSH_PROMISE => {
                 let limit = if ty == FrameType::HEADERS {
                     // Leave room for the frame prefix when reporting the required buffer size.
-                    header_limit
-                        .max(MAX_ENCODED_FIELD_FRAME)
-                        .min((usize::MAX - 2 * VarInt::MAX_SIZE) as u64)
+                    header_limit.clamp(
+                        MAX_ENCODED_FIELD_FRAME,
+                        (usize::MAX - 2 * VarInt::MAX_SIZE) as u64,
+                    )
                 } else {
                     MAX_ENCODED_FIELD_FRAME
                 };
@@ -690,6 +691,34 @@ mod tests {
         );
         buf.advance(4);
         assert_matches!(Frame::decode(&mut buf), Ok(Frame::CancelPush(PushId(2))));
+    }
+
+    #[test]
+    fn a_reserved_frame_is_refused_without_its_payload() {
+        let mut buf = Cursor::new([6, 63]);
+        assert_matches!(
+            Frame::decode(&mut buf),
+            Err(FrameError::UnsupportedFrame(6))
+        );
+    }
+
+    #[test]
+    fn oversized_buffered_frame_is_refused_from_its_length_alone() {
+        let mut header = Vec::new();
+        FrameType::HEADERS.encode(&mut header);
+        header.write_var(2 * 1024 * 1024);
+        assert_matches!(
+            Frame::decode_with_header_limit(&mut &header[..], 2 * 1024 * 1024 - 1),
+            Err(FrameError::TooLarge {
+                ty: 1,
+                len: 2_097_152,
+                limit: 2_097_151
+            })
+        );
+        assert_matches!(
+            Frame::decode_with_header_limit(&mut &header[..], 2 * 1024 * 1024),
+            Err(FrameError::Incomplete(_))
+        );
     }
 
     #[test]
