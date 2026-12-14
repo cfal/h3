@@ -23,6 +23,12 @@ use crate::{
     quic::{BidiStream, RecvStream, SendStream},
 };
 
+pub(crate) enum FrameContext {
+    FirstControl,
+    Body,
+    Other,
+}
+
 /// Decodes Frames from the underlying QUIC stream
 pub struct FrameStream<S, B> {
     pub stream: BufRecvStream<S, B>,
@@ -83,13 +89,13 @@ where
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<Frame<PayloadLen>>, FrameStreamError>> {
-        self.poll_next_frame(cx, false)
+        self.poll_next_frame(cx, FrameContext::Other)
     }
 
     pub(crate) fn poll_next_frame(
         &mut self,
         cx: &mut Context<'_>,
-        require_settings: bool,
+        context: FrameContext,
     ) -> Poll<Result<Option<Frame<PayloadLen>>, FrameStreamError>> {
         if matches!(self.remaining_data, Some(1..)) && self.is_eos() {
             return Poll::Ready(Err(FrameStreamError::UnexpectedEnd));
@@ -106,10 +112,14 @@ where
             match self.decoder.decode(
                 self.stream.buf_mut(),
                 &self.shared,
-                require_settings,
+                matches!(context, FrameContext::FirstControl),
                 &mut steps,
                 &mut skip_bytes,
             )? {
+                // Empty probes share the decoder's work budget only inside a message body.
+                Some(Frame::Data(PayloadLen(0))) if matches!(context, FrameContext::Body) => {
+                    continue
+                }
                 Some(Frame::Data(PayloadLen(len))) => {
                     self.remaining_data = Some(len);
                     return Poll::Ready(Ok(Some(Frame::Data(PayloadLen(len)))));
@@ -878,6 +888,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_data_yields_before_body_and_direct_trailer_reads() {
+        let mut chunk = BytesMut::new();
+        for _ in 0..128 {
+            Frame::Data(Bytes::new()).encode_with_payload(&mut chunk);
+        }
+        let probes = chunk.clone();
+        Frame::Data(Bytes::from_static(b"body")).encode_with_payload(&mut chunk);
+        chunk.extend_from_slice(&probes);
+        let mut recv = FakeRecv::default();
+        recv.chunk(chunk.freeze());
+        let stream: FrameStream<_, ()> = FrameStream::new(BufRecvStream::new(recv));
+        let mut request =
+            crate::connection::RequestStream::new(stream, 65536, Arc::default(), false);
+        let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+
+        assert!(request.poll_recv_data(&mut cx).is_pending());
+        let body = poll_fn(|cx| request.poll_recv_data(cx))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(body.chunk(), b"body");
+        assert!(request.poll_recv_trailers(&mut cx).is_pending());
+        assert!(poll_fn(|cx| request.poll_recv_trailers(cx))
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
     async fn empty_unknown_frames_yield_and_resume_at_the_next_frame() {
         let mut chunk = BytesMut::new();
         let empty_frame = frame_header(FrameType::RESERVED, 0);
@@ -913,7 +952,7 @@ mod tests {
         let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
 
         assert_matches!(
-            stream.poll_next_frame(&mut cx, true),
+            stream.poll_next_frame(&mut cx, FrameContext::FirstControl),
             Poll::Ready(Err(FrameStreamError::Proto(
                 FrameProtocolError::MissingSettings
             )))

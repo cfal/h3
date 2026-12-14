@@ -22,7 +22,7 @@ use crate::{
         internal_error::InternalConnectionError,
         Code, ConnectionError, StreamError,
     },
-    frame::{FrameStream, FrameStreamError},
+    frame::{FrameContext, FrameStream, FrameStreamError},
     proto::{
         frame::{self, Frame, PayloadLen},
         headers::Header,
@@ -531,7 +531,12 @@ where
             }
         };
 
-        let res = match ready!(recv.poll_next_frame(cx, !self.got_peer_settings)) {
+        let context = if self.got_peer_settings {
+            FrameContext::Other
+        } else {
+            FrameContext::FirstControl
+        };
+        let res = match ready!(recv.poll_next_frame(cx, context)) {
             Err(FrameStreamError::Quic(StreamErrorIncoming::ConnectionErrorIncoming {
                 connection_error,
             })) => return Poll::Ready(Err(self.handle_connection_error(connection_error))),
@@ -865,9 +870,8 @@ where
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<impl Buf>, StreamError>> {
-        // Empty DATA frames do not end the body.
-        while !self.stream.has_data() {
-            match ready!(self.stream.poll_next(cx)) {
+        if !self.stream.has_data() {
+            match ready!(self.stream.poll_next_frame(cx, FrameContext::Body)) {
                 Err(frame_stream_error) => {
                     if matches!(
                         frame_stream_error,
@@ -934,11 +938,10 @@ where
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<HeaderMap>, StreamError>> {
-        let mut trailers = loop {
-            if let Some(encoded) = self.trailers.take() {
-                break encoded;
-            }
-            match ready!(self.stream.poll_next(cx)) {
+        let mut trailers = if let Some(encoded) = self.trailers.take() {
+            encoded
+        } else {
+            match ready!(self.stream.poll_next_frame(cx, FrameContext::Body)) {
                 Err(frame_stream_error) => {
                     if matches!(
                         frame_stream_error,
@@ -954,8 +957,7 @@ where
                     ));
                 }
                 Ok(None) => return Poll::Ready(Ok(None)),
-                Ok(Some(Frame::Data(PayloadLen(0)))) => continue,
-                Ok(Some(Frame::Headers(encoded))) => break encoded,
+                Ok(Some(Frame::Headers(encoded))) => encoded,
                 Ok(Some(other_frame)) => {
                     //= https://www.rfc-editor.org/rfc/rfc9114#section-4.1
                     //# Receipt of an invalid sequence of frames MUST be treated as a
