@@ -1612,6 +1612,25 @@ async fn request_invalid_data_first() {
 }
 
 #[tokio::test]
+async fn request_invalid_empty_data_outside_body() {
+    request_sequence_unexpected(|mut buf| {
+        Frame::Data(Bytes::new()).encode_with_payload(&mut buf);
+        request_encode(buf, Request::get("https://localhost/").body(()).unwrap());
+    })
+    .await;
+
+    request_sequence_unexpected(|mut buf| {
+        request_encode(
+            &mut buf,
+            Request::get("https://localhost/").body(()).unwrap(),
+        );
+        trailers_encode(buf, HeaderMap::new());
+        Frame::Data(Bytes::new()).encode_with_payload(&mut buf);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn request_invalid_two_trailers() {
     request_sequence_unexpected(|mut buf| {
         request_encode(
