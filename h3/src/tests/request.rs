@@ -45,7 +45,32 @@ async fn default_server_rejects_oversized_frame_before_payload() {
             control.write_all(&[0, 4, 0]).await.unwrap();
             let (mut send, _recv) = connection.open_bi().await.unwrap();
             send.write_all(&oversized_headers_prefix()).await.unwrap();
-            rejected.await.unwrap();
+            assert_eq!(
+                send.stopped().await.unwrap().unwrap().into_inner(),
+                Code::H3_REQUEST_CANCELLED.value()
+            );
+
+            let mut headers = BytesMut::new();
+            request_encode(
+                &mut headers,
+                Request::get("https://localhost/").body(()).unwrap(),
+            );
+            let (mut trailers, _recv) = connection.open_bi().await.unwrap();
+            trailers.write_all(&headers).await.unwrap();
+            trailers
+                .write_all(&oversized_headers_prefix())
+                .await
+                .unwrap();
+            assert_eq!(
+                trailers.stopped().await.unwrap().unwrap().into_inner(),
+                Code::H3_REQUEST_CANCELLED.value()
+            );
+
+            let (mut sibling, mut response) = connection.open_bi().await.unwrap();
+            sibling.write_all(&headers).await.unwrap();
+            sibling.finish().unwrap();
+            assert!(!response.read_to_end(16 * 1024).await.unwrap().is_empty());
+            done.send(()).unwrap();
             connection.close(0u32.into(), b"done");
         };
         let server_fut = async {
@@ -61,7 +86,16 @@ async fn default_server_rejects_oversized_frame_before_payload() {
                     max_size: 1_048_576,
                 }
             );
-            done.send(()).unwrap();
+            let (_, mut trailers) = get_stream_blocking(&mut connection).await.unwrap();
+            assert_matches!(
+                trailers.recv_trailers().await,
+                Err(StreamError::HeaderTooBig { .. })
+            );
+
+            let (_, mut sibling) = get_stream_blocking(&mut connection).await.unwrap();
+            sibling.send_response(Response::new(())).await.unwrap();
+            sibling.finish().await.unwrap();
+            rejected.await.unwrap();
         };
         tokio::join!(client_fut, server_fut);
     })
@@ -90,6 +124,15 @@ async fn default_client_rejects_oversized_frame_before_payload() {
                         max_size: 1_048_576,
                     })
                 );
+                let mut sibling = client
+                    .send_request(Request::get("https://localhost/").body(()).unwrap())
+                    .await
+                    .unwrap();
+                sibling.finish().await.unwrap();
+                assert_eq!(
+                    sibling.recv_response().await.unwrap().status(),
+                    StatusCode::OK
+                );
                 done.send(()).unwrap();
             };
             tokio::select! {
@@ -105,6 +148,23 @@ async fn default_client_rejects_oversized_frame_before_payload() {
             let (mut send, mut recv) = connection.accept_bi().await.unwrap();
             recv.read_to_end(16 * 1024).await.unwrap();
             send.write_all(&oversized_headers_prefix()).await.unwrap();
+            assert_eq!(
+                send.stopped().await.unwrap().unwrap().into_inner(),
+                Code::H3_REQUEST_CANCELLED.value()
+            );
+
+            let (mut sibling, mut recv) = connection.accept_bi().await.unwrap();
+            recv.read_to_end(16 * 1024).await.unwrap();
+            let mut block = BytesMut::new();
+            qpack::encode_stateless(
+                &mut block,
+                Header::response(StatusCode::OK, HeaderMap::new()),
+            )
+            .unwrap();
+            let mut response = BytesMut::new();
+            Frame::headers(block).encode_with_payload(&mut response);
+            sibling.write_all(&response).await.unwrap();
+            sibling.finish().unwrap();
             rejected.await.unwrap();
             connection.close(0u32.into(), b"done");
         };
@@ -112,6 +172,53 @@ async fn default_client_rejects_oversized_frame_before_payload() {
     })
     .await
     .expect("client waited for an oversized frame payload");
+}
+
+#[tokio::test]
+async fn configured_limits_allow_large_request_and_response_headers() {
+    const SIZE: usize = 1536 * 1024;
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let mut pair = Pair::default();
+    let mut server = pair.server();
+    let (done, received) = tokio::sync::oneshot::channel();
+    let client_fut = async {
+        let (_driver, mut client) = client::builder()
+            .max_field_section_size(LIMIT)
+            .build::<_, _, Bytes>(pair.client().await)
+            .await
+            .unwrap();
+        let request = Request::get("https://localhost/")
+            .header("x-padding", "x".repeat(SIZE))
+            .body(())
+            .unwrap();
+        let mut stream = client.send_request(request).await.unwrap();
+        stream.finish().await.unwrap();
+        let response = stream.recv_response().await.unwrap();
+        assert_eq!(response.headers()["x-padding"].len(), SIZE);
+        assert!(stream.recv_data().await.unwrap().is_none());
+        done.send(()).unwrap();
+    };
+    let server_fut = async {
+        let mut connection = server::builder()
+            .max_field_section_size(LIMIT)
+            .build::<_, Bytes>(server.next().await)
+            .await
+            .unwrap();
+        let (request, mut stream) = get_stream_blocking(&mut connection).await.unwrap();
+        assert_eq!(request.headers()["x-padding"].len(), SIZE);
+        let response = Response::builder()
+            .header("x-padding", "x".repeat(SIZE))
+            .body(())
+            .unwrap();
+        stream.send_response(response).await.unwrap();
+        stream.finish().await.unwrap();
+        received.await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(client_fut, server_fut);
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
